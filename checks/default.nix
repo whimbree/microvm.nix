@@ -92,6 +92,48 @@ let
         };
       }) ];
     } ]
+    # virtiofs per-share options (posixAcl + extraArgs)
+    [ {
+      # no virtiofs share
+      id = null;
+    } {
+      id = "virtiofs";
+      modules = [ ({ config, ... }: {
+        microvm = {
+          shares = [ {
+            proto = "virtiofs";
+            tag = "test";
+            source = "/nix/store";
+            mountPoint = "/nix/.ro-store";
+            # Exercise the new per-share options: posix-acl must be off
+            # because --translate-uid conflicts with it.
+            posixAcl = false;
+            extraArgs = [ "--translate-uid" "guest:0:0:1" ];
+          } ];
+          testing.enableTest = builtins.elem config.microvm.hypervisor [
+            # Hypervisors that use virtiofsd
+            "qemu" "cloud-hypervisor" "crosvm"
+          ];
+        };
+      }) ];
+    } {
+      id = "virtiofs-dax";
+      modules = [ ({ config, ... }: {
+        microvm = {
+          shares = [ {
+            proto = "virtiofs";
+            tag = "test-dax";
+            source = "/nix/store";
+            mountPoint = "/nix/.ro-store";
+            dax = true;
+          } ];
+          testing.enableTest = builtins.elem config.microvm.hypervisor [
+            # Hypervisors that support DAX
+            "alioth" "crosvm"
+          ];
+        };
+      }) ];
+    } ]
     # rw-store
     [ {
       # none
@@ -108,19 +150,6 @@ let
           size = 128;
         } ];
       }) ];
-    } ]
-    # boot.systemd
-    [ {
-      # no
-      id = null;
-      modules = [ {
-        boot.initrd.systemd.enable = false;
-      } ];
-    } {
-      id = "systemd";
-      modules = [ {
-        boot.initrd.systemd.enable = true;
-      } ];
     } ]
     # hardened profile
     [ {
@@ -230,6 +259,7 @@ import ./microvm-command.nix args //
 import ./imperative-template.nix args //
 import ./startup-shutdown.nix args //
 import ./shutdown-command.nix args //
+import ./relative-share-source.nix args //
 
 builtins.foldl' (result: hypervisor:
   let

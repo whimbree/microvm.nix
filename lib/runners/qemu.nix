@@ -20,17 +20,8 @@ let
     ];
   });
 
-  minimizeQemuClosureSize = pkg: pkg.override (oa: {
-    # standin for disabling everything guilike by hand
-    nixosTestRunner =
-      if graphics.enable
-      then oa.nixosTestRunner or false
-      else true;
-  });
-
   overrideQemu = x: lib.pipe x (
     lib.optional requireUsb enableLibusb
-    ++ lib.optional microvmConfig.optimize.enable minimizeQemuClosureSize
   );
   qemu = overrideQemu microvmConfig.qemu.package;
 
@@ -38,13 +29,12 @@ let
     then "io_uring"
     else "threads";
 
-  inherit (microvmConfig) hostName machineId vcpu mem balloon initialBalloonMem deflateOnOOM hotplugMem hotpluggedMem user interfaces shares socket forwardPorts devices vsock graphics storeOnDisk kernel initrdPath storeDisk credentialFiles;
+  inherit (microvmConfig) hostName machineId vcpu mem balloon initialBalloonMem deflateOnOOM hotplugMem hotpluggedMem user interfaces shares socket forwardPorts devices vsock graphics storeOnDisk kernel initrdPath storeDisk storeDiskDirect credentialFiles;
   inherit (microvmConfig.qemu) machine extraArgs serialConsole pcieRootPorts;
 
   volumes = withDriveLetters microvmConfig;
 
   requireUsb =
-    graphics.enable ||
     lib.any ({ bus, ... }: bus == "usb") microvmConfig.devices;
 
   arch = builtins.head (builtins.split "-" system);
@@ -93,7 +83,6 @@ let
       in
       {
         x86_64-linux = x86MachineOpts;
-        x86_64-darwin = x86MachineOpts;
         aarch64-linux = {
           inherit accel;
           gic-version = "max";
@@ -159,7 +148,7 @@ let
   fwCfgOptions = systemdCredentialStrings;
 
 in
-lib.warnIf (mem == 2048) ''
+lib.warnIf (mem == 2048 && machine == "microvm") ''
   QEMU hangs if memory is exactly 2GB
 
   <https://github.com/microvm-nix/microvm.nix/issues/171>
@@ -234,17 +223,27 @@ lib.warnIf (mem == 2048) ''
       "-append" "${kernelConsole} reboot=t panic=-1 ${toString microvmConfig.kernelParams}"
     ] ++
     lib.optionals storeOnDisk [
-      "-drive" "id=store,format=raw,read-only=on,file=${storeDisk},if=none,aio=${aioEngine}"
+      "-drive" "id=store,format=raw,read-only=on,file=${storeDisk},if=none,aio=${aioEngine}${
+        lib.optionalString storeDiskDirect ",cache=none"
+      }"
       "-device" "virtio-blk-${devType},drive=store${lib.optionalString (devType == "pci") ",disable-legacy=on"}"
     ] ++
        (if graphics.enable then (
        let
+         vulkanArgs = lib.optionals (graphics.vulkan != null) [
+          "blob=true"
+          "hostmem=${graphics.hostmem}"
+          "${graphics.vulkan}=on"
+         ];
          displayArgs = {
            cocoa = [
              "-display" "cocoa" "-device" "virtio-gpu"
            ];
            gtk = [
-             "-display" "gtk,gl=on" "-device" "virtio-vga-gl"
+             "-display" "gtk,gl=on" "-device" (lib.concatStringsSep "," ([ "virtio-vga-gl" ] ++ vulkanArgs))
+           ];
+           headless = [
+             "-display" "egl-headless" "-device" (lib.concatStringsSep "," ([ "virtio-gpu-gl" ] ++ vulkanArgs))
            ];
          }.${graphics.backend};
        in
@@ -260,7 +259,7 @@ lib.warnIf (mem == 2048) ''
     lib.optionals (user != null) [ "-run-with" "user=${user}" ] ++
     lib.optionals (socket != null) [ "-qmp" "unix:${socket},server,nowait" ] ++
     lib.optionals balloon [
-	    "-device" ("virtio-balloon,free-page-reporting=on,id=balloon0" + lib.optionalString (deflateOnOOM) ",deflate-on-oom=on")
+	    "-device" ("virtio-balloon-${devType},free-page-reporting=on,id=balloon0" + lib.optionalString (deflateOnOOM) ",deflate-on-oom=on")
     ] ++
     lib.optionals useHotPlugMemory [
       "-object" "memory-backend-ram,id=vmem0,size=${toString hotplugMem}M"
@@ -269,7 +268,7 @@ lib.warnIf (mem == 2048) ''
     builtins.concatMap ({ image, letter, serial, direct, readOnly, ... }:
       [ "-drive"
         "id=vd${letter},format=raw,file=${image},if=none,aio=${aioEngine},discard=unmap${
-          lib.optionalString (direct != null) ",cache=none"
+          lib.optionalString direct ",cache=none"
         },read-only=${if readOnly then "on" else "off"}"
         "-device"
         "virtio-blk-${devType},drive=vd${letter}${
@@ -339,7 +338,14 @@ lib.warnIf (mem == 2048) ''
             (microvmConfig.cpu == null && system != "x86_64-linux")
           ) ",romfile="
         }${
-          lib.optionalString (tapMultiQueue && requirePci) ",mq=on,vectors=${toString (2 * vcpu + 2)}"
+          # mq=on needs a backend with matching queues:
+          # tap gets queues=N on the netdev above, macvtap opens one fd per queue.
+          # user (SLIRP) and bridge-helper netdevs are single-queue -- advertising VIRTIO_NET_F_MQ
+          # there makes the guest steer flows onto queues the backend never services,
+          # so inbound hostfwd connections stall.
+          lib.optionalString (
+            (type == "tap" || type == "macvtap") && tapMultiQueue && requirePci
+          ) ",mq=on,vectors=${toString (2 * vcpu + 2)}"
         }"
       ]) interfaces
     )
@@ -367,43 +373,24 @@ lib.warnIf (mem == 2048) ''
           exit 0
         fi
 
+        # Use ACPI power button. A Ctrl+Alt+Del via input-send-event needs a keyboard,
+        # which headless guests do not have: QEMU rejects it with "Input handler not
+        # found for event type key", so the guest never stops, only gets killed after
+        # the timeout.
         (
           ${writeQmp { execute = "qmp_capabilities"; }}
-          ${writeQmp {
-            execute = "input-send-event";
-            arguments.events = [ {
-              type = "key";
-              data = {
-                down = true;
-                key = {
-                  type = "qcode";
-                  data = "ctrl";
-                };
-              };
-            } {
-              type = "key";
-              data = {
-                down = true;
-                key = {
-                  type = "qcode";
-                  data = "alt";
-                };
-              };
-            } {
-              type = "key";
-              data = {
-                down = true;
-                key = {
-                  type = "qcode";
-                  data = "delete";
-                };
-              };
-            } ];
-          }}
-           # wait for exit
-          cat
+          ${writeQmp { execute = "system_powerdown"; }}
         ) | \
         ${vmHostPackages.socat}/bin/socat STDIO UNIX:${socket},shut-none
+
+        # Wait for the guest to actually shut down.
+        # Probing the socket instead of reading stdin makes the wait independent
+        # of how this script was invoked. QEMU stops accepting connections on the
+        # QMP socket once it exits, so a failing connect is the signal that it is
+        # gone.
+        while ${vmHostPackages.socat}/bin/socat -u /dev/null UNIX:${socket} 2>/dev/null; do
+          sleep 1
+        done
     ''
     else throw "Cannot shutdown without socket";
 

@@ -11,13 +11,20 @@ let
   inherit (microvmConfig)
     vcpu mem balloon initialBalloonMem hotplugMem hotpluggedMem user volumes shares
     socket devices vsock graphics credentialFiles
-    kernel initrdPath storeDisk storeOnDisk;
+    kernel initrdPath storeDisk storeOnDisk storeDiskDirect;
   inherit (microvmConfig.crosvm) pivotRoot extraArgs;
 
   crosvmPkg = microvmConfig.crosvm.package;
 
+  # Avoid pulling ${kernel.dev} and its dependencies into resulting closure
+  # crosvm loads only the PT_LOAD segments, so the DWARF sections are dead weight.
+  vmlinux = pkgs.runCommand "vmlinux" { nativeBuildInputs = [ pkgs.binutils ]; } ''
+    mkdir -p $out
+    ${pkgs.stdenv.cc.targetPrefix}strip --strip-debug -o $out/vmlinux ${kernel.dev}/vmlinux
+  '';
+
   kernelPath = {
-    x86_64-linux = "${kernel.dev}/vmlinux";
+    x86_64-linux = "${vmlinux}/vmlinux";
     aarch64-linux = "${kernel.out}/${linuxTarget}";
   }.${system};
 
@@ -63,14 +70,18 @@ in {
         "${crosvmPkg}/bin/crosvm" "run"
         "-m" (toString mem)
         "-c" (toString vcpu)
-        "--serial" "type=stdout,console=true,stdin=true"
-        "-p" "console=ttyS0 reboot=k panic=1 ${toString microvmConfig.kernelParams}"
+        "--serial" "type=stdout,stdin=true"
+        "-p" "console=ttyS0,115200 reboot=k panic=1 ${toString microvmConfig.kernelParams}"
       ]
       ++
-      lib.optional (!balloon) "--no-balloon"
+      (
+        if balloon
+        then [ "--balloon-page-reporting" ]
+        else [ "--no-balloon" ]
+      )
       ++
       lib.optionals storeOnDisk [
-        "-r" storeDisk
+        "--block" "${storeDisk},o_direct=${lib.boolToString storeDiskDirect},ro=true"
       ]
       ++
       lib.optionals graphics.enable [
@@ -98,10 +109,17 @@ in {
         ]
       ) volumes
       ++
-      builtins.concatMap ({ proto, tag, source, socket, readOnly, ... }: {
-        "virtiofs" = [
-          "--vhost-user" "type=fs,socket=${socket}"
-        ];
+      builtins.concatMap ({ proto, tag, source, socket, readOnly, dax, cache, posixAcl, ... }: {
+        "virtiofs" =
+          if dax
+          then
+            # virtiofsd never negotiates VHOST_USER_PROTOCOL_F_SHMEM_MAP,
+            # so crosvm's vhost-user frontend cannot expose a DAX window.
+            # Use crosvm's own built-in virtio-fs device instead.
+            [ "--shared-dir" "${source}:${tag}:type=fs:dax=true:cache=${cache}:posix_acl=${lib.boolToString posixAcl}" ]
+          else [
+            "--vhost-user" "type=fs,socket=${socket}"
+          ];
         "9p" = if readOnly then
           throw "Readonly 9p share is not supported"
         else [

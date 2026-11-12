@@ -9,14 +9,14 @@
 
 let
   inherit (pkgs) lib;
-  inherit (microvmConfig) vcpu mem balloon initialBalloonMem deflateOnOOM hotplugMem hotpluggedMem user interfaces volumes shares socket devices hugepageMem graphics storeDisk storeOnDisk kernel initrdPath credentialFiles vsock;
+  inherit (microvmConfig) vcpu mem balloon initialBalloonMem deflateOnOOM hotplugMem hotpluggedMem user interfaces volumes shares socket devices hugepageMem graphics storeDisk storeOnDisk storeDiskDirect kernel initrdPath credentialFiles vsock;
   inherit (microvmConfig.cloud-hypervisor) platformOEMStrings extraArgs;
 
   # extract all the extra args that we merge with up front
   processedExtraArgs = builtins.foldl'
     (args: opt: (extractOptValues opt args).args)
     extraArgs
-    ["--vsock" "--platform"];
+    ["--vsock" "--platform" "--cpus"];
 
   hasUserConsole = (extractOptValues "--console" extraArgs).values != [];
   hasUserSerial = (extractOptValues "--serial" extraArgs).values != [];
@@ -79,7 +79,7 @@ let
   // lib.optionalAttrs (!useVirtiofs && !graphics.enable) {
     mergeable = "on";
   }
-  # add ballooning options and override 'size' key
+  # add ballooning options
   // lib.optionalAttrs useHotPlugMemory {
     hotplug_method = "virtio-mem";
     hotplug_size = "${toString hotplugMem}M";
@@ -100,6 +100,13 @@ let
   });
 
   tapMultiQueue = vcpu > 1;
+
+  # cloud-hypervisor >= 54.0 turns these off by default
+  offloadOps = offload: lib.optionalAttrs offload {
+    offload_csum = "on";
+    offload_tso = "on";
+    offload_ufo = "on";
+  };
 
   # Multi-queue options
   mqOps = lib.optionalAttrs tapMultiQueue {
@@ -143,6 +150,14 @@ let
     else
       lib.concatStringsSep "," (oemStringOptions ++ userPlatformOpts);
 
+  userCpusOpts = (extractOptValues "--cpus" extraArgs).values;
+  userCpusBoot = extractParamValue "boot" (lib.concatStringsSep "," userCpusOpts);
+  cpusOps =
+    if userCpusBoot != null then
+      throw "Cannot set `microvm.vcpu` and --cpus 'boot=${userCpusBoot}...' via `microvm.cloud-hypervisor.extraArgs` at the same time"
+    else
+      lib.concatStringsSep "," ([ "boot=${toString vcpu}" ] ++ userCpusOpts);
+
   cloudhypervisorPkg = microvmConfig.cloud-hypervisor.package;
 in {
   inherit tapMultiQueue supportsNotifySocket;
@@ -161,9 +176,21 @@ in {
 
     # Start socat to forward systemd notify socket over vsock
     if [ -n "''${NOTIFY_SOCKET:-}" ]; then
-      # -T2 is required because cloud-hypervisor does not handle partial
-      # shutdown of the stream, like systemd v256+ does.
-      ${pkgs.socat}/bin/socat -T2 UNIX-LISTEN:${vsockPath}_8888,fork UNIX-SENDTO:$NOTIFY_SOCKET &
+      # Both timeouts must be short: since systemd v256, every sd_notify()
+      # over an AF_VSOCK stream socket blocks in recv() until the peer
+      # closes, and guest PID1 sends STATUS= notifications every 333ms while
+      # boot jobs are running - each one stalls PID1's whole event loop
+      # until the guest sees EOF, serializing boot.
+      #
+      # -t0: with cloud-hypervisor >= 53.0 the guest's half-close is
+      #   propagated, so socat sees EOF and must terminate the connection
+      #   immediately instead of waiting its default 0.5s drain timeout
+      #   (there is no reverse traffic to drain - the other side is a
+      #   datagram socket).
+      # -T0.2: with cloud-hypervisor <= 52.0 the half-close is never
+      #   propagated, so only this inactivity timeout closes the connection
+      #   and delivers the EOF.
+      ${pkgs.socat}/bin/socat -t0 -T0.2 UNIX-LISTEN:${vsockPath}_8888,fork UNIX-SENDTO:$NOTIFY_SOCKET &
     fi
   '' + lib.optionalString graphics.enable ''
     rm -f ${graphics.socket}
@@ -186,7 +213,7 @@ in {
     else lib.escapeShellArgs (
       [
         "${cloudhypervisorPkg}/bin/cloud-hypervisor"
-        "--cpus" "boot=${toString vcpu}"
+        "--cpus" cpusOps
         "--watchdog"
         "--kernel" kernelPath
         "--initramfs" initrdPath
@@ -212,7 +239,12 @@ in {
         lib.optional storeOnDisk (opsMapped ({
           path = toString storeDisk;
           readonly = "on";
-        } // mqOps))
+          image_type = "raw";
+        } //
+        lib.optionalAttrs storeDiskDirect {
+          direct = "on";
+        } //
+        mqOps))
         ++
         map ({ image, serial, direct, readOnly, imageType, ... }:
           opsMapped (
@@ -246,19 +278,19 @@ in {
       ++
       lib.optionals (socket != null) [ "--api-socket" socket ]
       ++
-      arg "--net" (map ({ type, id, mac, ... }:
+      arg "--net" (map ({ type, id, mac, offload ? false, ... }:
         if type == "tap"
         then opsMapped ({
           tap = id;
           inherit mac;
-        } // lib.optionalAttrs tapMultiQueue {
+        } // offloadOps offload // lib.optionalAttrs tapMultiQueue {
           num_queues = toString (2 * vcpu);
         })
         else if type == "macvtap"
         then opsMapped ({
           fd = "[${lib.concatMapStringsSep "," toString macvtapFds.${id}}]";
           inherit mac;
-        } // lib.optionalAttrs tapMultiQueue {
+        } // offloadOps offload // lib.optionalAttrs tapMultiQueue {
           num_queues = toString (2 * vcpu);
         })
         else throw "Unsupported interface type ${type} for Cloud-Hypervisor"

@@ -34,13 +34,59 @@ in
       "vhost_net"
     ];
 
-    systemd.tmpfiles.settings."10-microvm"."${stateDir}".d = {
-      user = user;
-      group = group;
-      mode = "0775";
-    };
+    systemd.tmpfiles.settings."10-microvm" =
+      builtins.foldl'
+        (
+          result: name:
+          result
+          // (
+            let
+              microvmConfig = config.microvm.vms.${name};
+              inherit (microvmConfig) flake;
+              isFlake = flake != null;
+              guestConfig =
+                if isFlake then
+                  flake.nixosConfigurations.${name}.config
+                else if microvmConfig.evaluatedConfig != null then
+                  microvmConfig.evaluatedConfig.config
+                else
+                  microvmConfig.config.config;
+            in
+            builtins.foldl' (
+              result: share:
+              let
+                source =
+                  if lib.hasPrefix "/" share.source then
+                    share.source
+                  else
+                    "${stateDir}/${name}/${share.source}";
+              in
+              result
+              // lib.optionalAttrs (source != "/nix/store") {
+                "${source}".d = {
+                  # Only adjust permissions if directory doesn't exist
+                  user = ":${user}";
+                  group = ":${group}";
+                  mode = ":0775";
+                };
+              }
+            ) {
+              "${stateDir}/${name}".d = {
+                inherit user group;
+                mode = "0775";
+              };
+            } guestConfig.microvm.shares
+          )
+        )
+        {
+          "${stateDir}".d = {
+            inherit user group;
+            mode = "0775";
+          };
+        }
+        (builtins.attrNames config.microvm.vms);
 
-    environment.systemPackages = [
+    environment.systemPackages = lib.optionals config.microvm.host.installCommand [
       microvmCommand
     ];
 
@@ -91,11 +137,8 @@ in
         unitConfig.ConditionPathExists = lib.mkIf (isFlake && updateFlake != null) "!${stateDir}/${name}";
         serviceConfig.Type = "oneshot";
         script = ''
-            mkdir -p ${stateDir}/${name}
-            cd ${stateDir}/${name}
-
             ln -sTf ${runner} current
-            chown -h ${user}:${group} . current
+            chown -h ${user}:${group} current
           ''
           # Including the toplevel here is crucial to have the service definition
           # change when the host is rebuilt and the vm definition changed.
@@ -109,7 +152,10 @@ in
                     else flake}' > flake
             chown -h ${user}:${group} flake
           '';
-        serviceConfig.SyslogIdentifier = "install-microvm-${name}";
+        serviceConfig = {
+          SyslogIdentifier = "install-microvm-${name}";
+          WorkingDirectory = "${stateDir}/${name}";
+        };
       };
       "microvm@${name}" = {
         # restartIfChanged is opt-out, so we have to include the definition unconditionally
@@ -233,7 +279,7 @@ in
         };
         script = ''
           rm -f booted
-          ln -s $(readlink current) booted
+          ln -s "$(readlink current)" booted
         '';
       };
 

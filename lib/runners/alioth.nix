@@ -13,7 +13,7 @@ let
     user
     vcpu mem balloon initialBalloonMem hotplugMem hotpluggedMem interfaces volumes shares devices vsock
     kernel initrdPath
-    storeDisk storeOnDisk credentialFiles;
+    storeDisk storeOnDisk storeDiskDirect credentialFiles;
 in {
   command =
     if user != null
@@ -28,6 +28,8 @@ in {
     then throw "alioth does not support hotpluggedMem"
     else if credentialFiles != {}
     then throw "alioth does not support credentialFiles"
+    else if storeDiskDirect
+    then throw "alioth does not support storeDiskDirect"
     else builtins.concatStringsSep " " (
       [
         "${aliothPkg}/bin/alioth" "run"
@@ -58,10 +60,17 @@ in {
           ]
       ) volumes
       ++
-      builtins.concatMap ({ proto, socket, tag, ... }:
+      builtins.concatMap ({ proto, socket, tag, dax, daxWindowSize, ... }:
         if proto == "virtiofs"
         then [
-          "--fs" (lib.escapeShellArg "vu,socket=${socket},tag=${tag}")
+          "--fs" (lib.escapeShellArg (lib.concatStringsSep "," ([
+            "vu"
+            "socket=${socket}"
+            "tag=${tag}"
+          ] ++ lib.optional dax
+            # dax_window is in bytes; omitting it means no DAX.
+            "dax_window=${toString (daxWindowSize * 1024 * 1024)}"
+          )))
         ] else throw "9p shares not implemented for alioth"
       ) shares
       ++
