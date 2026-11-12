@@ -16,8 +16,8 @@
         <link rel="icon" href="favicon-de23e50b.svg">
         <link rel="shortcut icon" href="favicon-8114d1fc.png">
         <link rel="stylesheet" href="css/variables-8adf115d.css">
-        <link rel="stylesheet" href="css/general-2459343d.css">
-        <link rel="stylesheet" href="css/chrome-ae938929.css">
+        <link rel="stylesheet" href="css/general-e96d0476.css">
+        <link rel="stylesheet" href="css/chrome-d279d366.css">
         <link rel="stylesheet" href="css/print-9e4910d8.css" media="print">
 
         <!-- Fonts -->
@@ -36,10 +36,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-3b3a894d.js";
+            window.path_to_searchindex_js = "searchindex-fd16fffe.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-724fa209.js"></script>
+        <script src="toc-9fefae61.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -188,6 +188,11 @@ tool will assume <code>git+file:///etc/nixos</code>. The source flakeref will be
 kept in <code>/var/lib/microvms/*/flake</code> for future updating the MicroVM.</p>
 <pre><code class="language-bash">microvm -f git+https://... -c my-microvm
 </code></pre>
+<p>If <code>-f</code> points to a local flake, the path must be absolute. <code>create</code>
+evaluates the flake from an internal temporary directory, so a
+relative path (including <code>.</code>) will not resolve against your shell’s
+current working directory and the flake will not be found. Use
+<code>-f $(pwd)</code> or a full path instead, e.g. <code>-f /path/to/flake</code>.</p>
 <h3 id="enabling-microvm-autostart"><a class="header" href="#enabling-microvm-autostart">Enabling MicroVM autostart</a></h3>
 <p>Extension of the host’s systemd units must happen declaratively in the
 host’s NixOS configuration:</p>
@@ -224,7 +229,7 @@ this instead:</p>
 </code></pre>
 <p>If you don’t use absolute filesystem paths for sockets, volumes, or
 shares, all MicroVM state is kept under <code>/var/lib/microvms/$NAME/</code>.
-The <code>microvm@.serivce</code> systemd service template depends on existence
+The <code>microvm@.service</code> systemd service template depends on existence
 of this directory.</p>
 <pre><code class="language-bash">rm -rf /var/lib/microvms/$NAME
 </code></pre>
@@ -273,11 +278,11 @@ of this directory.</p>
 
         <script src="elasticlunr-ef4e11c1.min.js"></script>
         <script src="mark-09e88c2c.min.js"></script>
-        <script src="searcher-c2a407aa.js"></script>
+        <script src="searcher-09f2665d.js"></script>
 
         <script src="clipboard-1626706a.min.js"></script>
         <script src="highlight-abc7f01d.js"></script>
-        <script src="book-a0b12cfe.js"></script>
+        <script src="book-609e4cb8.js"></script>
 
         <!-- Custom JS scripts -->
 
