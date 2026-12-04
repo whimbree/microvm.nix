@@ -25,7 +25,11 @@ let
     boot-source = {
       kernel_image_path = kernelPath;
       initrd_path = initrdPath;
-      boot_args = "console=ttyS0,115200 reboot=k panic=1 i8042.noaux i8042.nomux i8042.nopnp i8042.dumbkbd ${toString microvmConfig.kernelParams}";
+      # No i8042.nopnp: Firecracker (since its ACPI support) describes the
+      # keyboard controller as PNP0303 with its interrupt. Without PNP the
+      # guest never registers IRQ 1, the i8042 probe fails (-22) and
+      # SendCtrlAltDel, the graceful shutdown, reaches nothing.
+      boot_args = "console=ttyS0,115200 reboot=k panic=1 i8042.noaux i8042.nomux i8042.dumbkbd ${toString microvmConfig.kernelParams}";
     };
     machine-config = {
       vcpu_count = vcpu;
