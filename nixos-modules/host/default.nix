@@ -8,6 +8,7 @@ let
   inherit (config.microvm) stateDir;
   microvmCommand = pkgs.callPackage ../../pkgs/microvm-command.nix {
     inherit stateDir;
+    vmGroup = config.users.users.${user}.group;
   };
   user = "microvm";
   group = "kvm";

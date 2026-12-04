@@ -5,6 +5,8 @@
 , openssh
 , writeShellScriptBin
 , stateDir ? "/var/lib/microvms"
+  # Group for a new VM's directory: the hypervisor user's.
+, vmGroup ? "kvm"
 }:
 
 let
@@ -119,9 +121,12 @@ writeShellScriptBin "microvm" ''
         exit 1
       fi
       mv "$TEMP" "$DIR"
-      chown :kvm -R "$DIR"
-      chmod -R a+rX "$DIR"
-      chmod g+w "$DIR"
+      # The hypervisor user's group only, nothing for others; sticky, so it
+      # can create its sockets and images but not replace what root owns
+      # (current, flake), whose programs root runs (#628).
+      chown :'${vmGroup}' -R "$DIR"
+      chmod -R g+rX,o-rwx "$DIR"
+      chmod g+w,+t "$DIR"
 
       mkdir -p /nix/var/nix/gcroots/microvm
       rm -f "/nix/var/nix/gcroots/microvm/$NAME"
