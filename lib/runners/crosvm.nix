@@ -207,6 +207,10 @@ in {
     if socket != null
     then ''
         ${crosvmPkg}/bin/crosvm ${if pkgs.stdenv.hostPlatform.isAarch64 then "stop" else "powerbtn"} ${socket}
+        # powerbtn only asks the guest to power off and returns at once: wait
+        # for crosvm to exit, as the cloud-hypervisor runner does, or systemd
+        # stops the VMM mid-shutdown.
+        ${pkgs.util-linux}/bin/waitpid $MAINPID
       ''
     else throw "Cannot shutdown without socket";
 
