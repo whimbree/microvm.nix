@@ -133,8 +133,12 @@ in {
         -X PUT http://localhost/actions \
         -d '{ "action_type": "SendCtrlAltDel" }'
 
-      # wait for exit
-      ${pkgs.socat}/bin/socat STDOUT UNIX:${socket},shut-none
+      # Wait for Firecracker to exit (the guest shuts down and resets,
+      # reboot=k), as the cloud-hypervisor runner does. socat STDOUT
+      # UNIX:...,shut-none returned at once: STDOUT is write-only, so one
+      # direction ended immediately and socat quit after its 0.5 s timeout;
+      # systemd then SIGTERMed the VMM mid-shutdown.
+      ${pkgs.util-linux}/bin/waitpid $MAINPID
     ''
     else throw "Cannot shutdown without socket";
 }
